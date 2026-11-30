@@ -882,7 +882,7 @@ main {
   border-radius: 7px;
   margin: 8px 0;
 }
-.comment strong {
+.comment > strong {
   display: block;
   color: #61728b;
   font-size: 10px;

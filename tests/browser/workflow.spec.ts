@@ -1691,6 +1691,10 @@ test("text emphasis survives save, reopen and actual print markup", async ({
         .locator(".comment > span " + tag)
         .filter({ hasText: "Готовый итог" }),
     ).toHaveCount(1);
+  await expect(print.locator(".comment > span strong")).toHaveCSS(
+    "display",
+    "inline",
+  );
   const styles = await print.locator(".description").evaluate((element) => {
     const style = (tag: string) =>
       getComputedStyle(element.querySelector(tag)!);
@@ -1704,6 +1708,88 @@ test("text emphasis survives save, reopen and actual print markup", async ({
   expect(styles.italic).toBe("italic");
   expect(styles.underline).toContain("underline");
   expect((await page.pdf()).subarray(0, 5).toString()).toBe("%PDF-");
+});
+
+test("long meeting outcomes preserve authored line breaks and repeat their label only on another page", async ({
+  page,
+}) => {
+  await login(page);
+  const id = await create(page.request, {
+    kind: "event",
+    title: "Длинный итог для печати",
+    description: "",
+  });
+  const outcome = Array.from({ length: 27 }, (_, i) =>
+    [
+      `Пункт ${i + 1}. Сверить сроки и полный перечень документов по каждому этапу. Попросить участников уточнить данные перед следующей встречей.`,
+      "Отметить ответственного и внести изменения в материалы.",
+    ].join("\n"),
+  ).join("\n\n");
+  await open(page, id);
+  const editor = page.locator("#item-outcome");
+  await editor.fill(outcome);
+  await expect(page.locator("#item-outcome-source")).toHaveValue(outcome);
+  await page.getByRole("button", { name: "Сохранить и выйти" }).click();
+  await expect(page.locator("#task-form")).toHaveCount(0);
+  await open(page, id);
+  expect(await editor.innerText()).toBe(outcome);
+
+  await page.locator('.drawer-footer [data-action="meeting-open"]').click();
+  await page
+    .locator("#meeting-root summary")
+    .filter({ hasText: "Лист и оформление" })
+    .click();
+  const outcomeParts = (root: string) =>
+    page.locator(`${root} [data-sheet-task="${id}"] .sheet-part.comment`);
+  async function checkPages(root: string) {
+    const fragments = await outcomeParts(root).evaluateAll((parts) =>
+      parts.map((part) => {
+        const body = part.closest(".sheet-body")!;
+        return {
+          text: part.querySelector(":scope > span")!.textContent,
+          label: part.querySelector(":scope > strong")!.textContent,
+          page: part
+            .closest(".paper-page")!
+            .querySelector(".sheet-page-number")!.textContent,
+          fits: body.scrollHeight <= body.clientHeight + 1,
+        };
+      }),
+    );
+    expect(fragments.length).toBeGreaterThan(1);
+    expect(fragments.map((part) => part.text).join("")).toBe(outcome);
+    expect(new Set(fragments.map((part) => part.page)).size).toBe(
+      fragments.length,
+    );
+    expect(fragments[0].label).toBe("Итоги / договорённости");
+    expect(
+      fragments
+        .slice(1)
+        .every(
+          (part) =>
+            part.fits && part.label === "Итоги / договорённости · продолжение",
+        ),
+    ).toBe(true);
+    expect(fragments[0].fits).toBe(true);
+  }
+  await page.evaluate(() => {
+    window.print = () => {};
+  });
+  for (const orientation of ["portrait", "landscape"]) {
+    await page
+      .locator('[data-sheet-setting="orientation"]')
+      .selectOption(orientation);
+    await checkPages("#meeting-pages");
+    await page.locator('[data-action="meeting-print"]').click();
+    await page.emulateMedia({ media: "print" });
+    await checkPages("#print-output");
+    const pdf = await page.pdf({ preferCSSPageSize: true });
+    expect(pdf.subarray(0, 5).toString()).toBe("%PDF-");
+    await fs.writeFile(
+      test.info().outputPath(`long-outcome-${orientation}.pdf`),
+      pdf,
+    );
+    await page.emulateMedia({ media: "screen" });
+  }
 });
 
 test("Google Calendar opens a prefilled draft with local times and exclusive all-day end", async ({

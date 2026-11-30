@@ -104,7 +104,7 @@ function fixture() {
     path.join(source, "update-manifest.json"),
     JSON.stringify({
       format: "task-gantt-update/v1",
-      version: "0.4.2",
+      version: "0.4.3",
       files: Object.fromEntries(
         [...payload].map(([name, b]) => [name, sha(b)]),
       ),

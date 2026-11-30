@@ -115,12 +115,22 @@
     return result + tokensHtml(raw.slice(last), E);
   }
   function serialize(editor) {
+    const blockTags = ["DIV", "P", "LI"];
+    const hasPlaceholderBreak = (node) => {
+      if (node.childNodes.length !== 1) return false;
+      const child = node.firstChild;
+      return (
+        child.tagName === "BR" ||
+        (["B", "STRONG", "I", "EM", "U", "SPAN"].includes(child.tagName) &&
+          hasPlaceholderBreak(child))
+      );
+    };
     const children = (parent) => {
       let out = "";
       for (const child of parent.childNodes) {
         if (
           child.nodeType === 1 &&
-          ["DIV", "P", "LI"].includes(child.tagName) &&
+          blockTags.includes(child.tagName) &&
           out &&
           !out.endsWith("\n")
         )
@@ -140,7 +150,9 @@
           node.dataset.mentionLabel,
         );
       if (node.tagName === "BR") return "\n";
-      let text = children(node);
+      const block = blockTags.includes(node.tagName);
+      // Chromium puts a placeholder BR in the empty block created by Enter.
+      let text = block && hasPlaceholderBreak(node) ? "" : children(node);
       if (node.dataset?.contactBlock)
         return (
           ":::contact " +
@@ -171,12 +183,7 @@
       if (text.trim())
         for (const mark of marks)
           text = control(mark) + text + control("/" + mark);
-      return (
-        text +
-        (["DIV", "P", "LI"].includes(node.tagName) && node.nextSibling
-          ? "\n"
-          : "")
-      );
+      return text + (block && node.nextSibling ? "\n" : "");
     };
     return children(editor).replace(/\u00a0/g, " ");
   }

@@ -6,7 +6,7 @@ from pathlib import Path
 import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
-RELEASE_DATE = (2026, 11, 25, 0, 0, 0)
+RELEASE_DATE = (2026, 11, 30, 0, 0, 0)
 
 
 def source_payload():

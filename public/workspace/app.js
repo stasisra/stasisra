@@ -2328,7 +2328,7 @@
         `<div class="field"><label for="directory-description">Описание / проблематика</label><textarea id="directory-description">${E(item?.description || "")}</textarea></div>`,
       );
     productUI.attachEditors($("#modal-root"));
-    setTimeout(() => $("#directory-name")?.focus(), 30);
+    $("#directory-name")?.focus();
   }
   let deleteContext = null;
   function directoryDelete(id) {
@@ -3301,44 +3301,57 @@
     node.innerHTML = `${block.path ? `<div class="sheet-path">${E(block.path)}</div>` : ""}<h2>${block.number ? `<span class="sheet-check"></span><span class="sheet-item-number">${E(block.number)}.</span>` : ""}<span>${E(title)}</span></h2>${block.metadata ? `<div class="sheet-item-meta">${E(block.metadata)}</div>` : ""}<div class="sheet-entry-grid ${meeting.noteLayout === "right" && !block.summary ? "notes-right" : ""}"><div class="sheet-materials">${parts.map((p) => `<div class="sheet-part ${p.type}">${p.label ? `<strong>${E(p.label)}</strong>` : ""}${printPart(p)}</div>`).join("")}</div>${notes ? writeLines(block.summary ? 3 : meeting.lines, block.summary ? "Решения, договорённости и следующие шаги" : "Решение / ответственный / срок") : ""}</div>`;
     return node;
   }
-  function shortMeetingParts(parts) {
-    const out = [];
-    for (const part of parts) {
-      if (part.text.length <= 420) {
-        out.push(part);
-        continue;
-      }
-      let chunk = [],
-        length = 0,
-        continuation = false;
-      const flush = () => {
-        out.push({
-          ...part,
-          label:
-            continuation && part.label
-              ? part.label + " · продолжение"
-              : part.label,
-          text: chunk.map((run) => run.text).join(""),
-          runs: part.runs ? chunk : undefined,
+  function slicePrintPart(part, from, to) {
+    const text = part.text.slice(from, to);
+    if (!part.runs) return { ...part, text };
+    const runs = [];
+    let offset = 0;
+    for (const run of part.runs) {
+      const end = offset + run.text.length;
+      if (end > from)
+        runs.push({
+          marks: run.marks,
+          text: run.text.slice(Math.max(0, from - offset), to - offset),
         });
-        chunk = [];
-        length = 0;
-        continuation = true;
-      };
-      for (const run of part.runs || [{ text: part.text, marks: [] }]) {
-        for (const token of run.text.match(/\S+\s*|\s+/g) || []) {
-          const chars = Array.from(token);
-          for (let offset = 0; offset < chars.length; offset += 420) {
-            const piece = chars.slice(offset, offset + 420).join("");
-            if (length + piece.length > 420 && length) flush();
-            chunk.push({ text: piece, marks: run.marks });
-            length += piece.length;
-          }
-        }
-      }
-      if (length) flush();
+      if (end >= to) break;
+      offset = end;
     }
-    return out;
+    return { ...part, text, runs };
+  }
+  function fittingPrintPrefix(part, fitsPart, emptyPage) {
+    if (part.image || part.text.length < 2) return null;
+    const find = (breaks) => {
+      let low = 0,
+        high = breaks.length - 1,
+        result = null;
+      while (low <= high) {
+        const index = Math.floor((low + high) / 2);
+        const prefix = slicePrintPart(part, 0, breaks[index]);
+        if (fitsPart(prefix)) {
+          result = prefix;
+          low = index + 1;
+        } else high = index - 1;
+      }
+      return result;
+    };
+    const breaks = Array.from(
+      part.text.matchAll(/\r\n|[\r\n]|[ \t]+/g),
+      (match) => match.index + match[0].length,
+    ).filter((offset) => offset < part.text.length);
+    const prefix = find(breaks);
+    if (prefix || !emptyPage) return prefix;
+
+    // A URL or other unbroken string may be longer than a complete page.
+    let offset = 0;
+    const chars =
+      typeof Intl.Segmenter === "function"
+        ? Array.from(
+            new Intl.Segmenter().segment(part.text),
+            ({ segment }) => segment,
+          )
+        : Array.from(part.text);
+    chars.pop();
+    return find(chars.map((char) => (offset += char.length)));
   }
   function paginateOutput() {
     if (!meeting || !$("#meeting-pages")) return;
@@ -3355,62 +3368,67 @@
       page = meetingPage();
       body = page.querySelector(".sheet-body");
     };
-    const append = (node) => {
-      body.append(node);
-      return fits();
-    };
+    function placeBlock(block) {
+      let parts = [],
+        continued = false;
+      const place = (items, { notes = false, keep = false } = {}) => {
+        const node = meetingEntry(block, items, notes, continued);
+        body.append(node);
+        const fitsPage = fits();
+        if (!fitsPage || !keep) node.remove();
+        return fitsPage;
+      };
+      const complete = { notes: block.notes, keep: true };
+      if (place(block.parts, complete)) return "";
+      if (body.children.length) {
+        next();
+        if (place(block.parts, complete)) return "";
+      }
+      const finishPage = () => {
+        place(parts, { keep: true });
+        next();
+        continued = true;
+        parts = [];
+      };
+      for (const original of block.parts) {
+        let part = original;
+        for (;;) {
+          if (place([...parts, part])) {
+            parts.push(part);
+            break;
+          }
+          const prefix = fittingPrintPrefix(
+            part,
+            (value) => place([...parts, value]),
+            !parts.length,
+          );
+          if (prefix) {
+            parts.push(prefix);
+            const remaining = slicePrintPart(
+              part,
+              prefix.text.length,
+              part.text.length,
+            );
+            if (remaining.label && !part.continued)
+              remaining.label += " · продолжение";
+            remaining.continued = true;
+            part = remaining;
+          }
+          if (!parts.length)
+            return "Материал не помещается на листе. Выберите книжную ориентацию или уменьшите размер текста.";
+          finishPage();
+        }
+      }
+      if (place(parts, complete)) return "";
+      if (parts.length) finishPage();
+      return place([], complete)
+        ? ""
+        : "Уменьшите число строк для заметок или выберите книжную ориентацию.";
+    }
     for (const block of meetingBlocks()) {
       if (block.breakBefore && body.children.length) next();
-      let node = meetingEntry(block);
-      if (append(node)) continue;
-      node.remove();
-      if (body.children.length) next();
-      node = meetingEntry(block);
-      if (append(node)) continue;
-      node.remove();
-      // Long items continue with their title repeated; ordinary items stay together.
-      const parts = shortMeetingParts(block.parts);
-      let current = [],
-        continued = false;
-      for (const part of parts) {
-        node = meetingEntry(block, [...current, part], false, continued);
-        if (append(node)) {
-          node.remove();
-          current.push(part);
-          continue;
-        }
-        node.remove();
-        if (current.length) {
-          body.append(meetingEntry(block, current, false, continued));
-          next();
-          continued = true;
-          current = [];
-        }
-        node = meetingEntry(block, [part], false, continued);
-        if (!append(node)) {
-          node.remove();
-          error =
-            "Заголовок занимает слишком много места. Сократите заголовок листа или выберите меньший размер текста.";
-          break;
-        }
-        node.remove();
-        current.push(part);
-      }
+      error = placeBlock(block);
       if (error) break;
-      node = meetingEntry(block, current, block.notes, continued);
-      if (!append(node)) {
-        node.remove();
-        if (current.length)
-          body.append(meetingEntry(block, current, false, continued));
-        if (body.children.length) next();
-        node = meetingEntry(block, [], block.notes, true);
-        if (!append(node)) {
-          node.remove();
-          error =
-            "Уменьшите число строк для заметок или выберите книжную ориентацию.";
-          break;
-        }
-      }
     }
     const all = [...pages.querySelectorAll(".paper-page")];
     for (let i = 0; i < all.length; i++)

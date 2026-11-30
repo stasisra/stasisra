@@ -7,7 +7,7 @@ const { createHash, randomBytes } = require("node:crypto"),
   { parseEnv } = require("node:util"),
   { execFileSync } = require("node:child_process");
 const sha = (b) => createHash("sha256").update(b).digest("hex");
-const version = "0.4.2";
+const version = "0.4.3";
 async function portBusy(port) {
   return new Promise((resolve) => {
     const socket = net.connect({ port, host: "127.0.0.1" });
