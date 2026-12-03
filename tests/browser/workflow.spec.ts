@@ -146,7 +146,7 @@ test("new task persists multiple people, draft questions and files; validation c
     .fill("Вопрос к встрече — согласовать цену?");
   await page.locator("#comment-text").press("Enter");
   await expect(page.locator("#comment-list")).toContainText("согласовать цену");
-  await page.locator('#drawer-root input[type="file"]').setInputFiles({
+  await page.locator("#drawer-root input[data-upload-task]").setInputFiles({
     name: "план.txt",
     mimeType: "text/plain",
     buffer: Buffer.from("Файл задачи"),
@@ -554,7 +554,7 @@ test("a failed file upload retains the saved task and retries without duplicatin
   await page.locator('.head-actions [data-action="create-task"]').click();
   const title = "Повтор загрузки " + randomUUID();
   await page.locator("#task-title").fill(title);
-  await page.locator('#drawer-root input[type="file"]').setInputFiles({
+  await page.locator("#drawer-root input[data-upload-task]").setInputFiles({
     name: "повтор.txt",
     mimeType: "text/plain",
     buffer: Buffer.from("Сохранить после сбоя"),
@@ -784,6 +784,11 @@ test("a card creates an event across topics with independent questions, preparat
     vnz = data.projects.find((p: any) => p.name === "ВНЖ"),
     patrick = data.contacts.find((c: any) => c.name === "Патрик"),
     juraj = data.contacts.find((c: any) => c.name === "Юрай");
+  const month = new Intl.DateTimeFormat("sv-SE", {
+    timeZone: data.timeZone,
+    year: "numeric",
+    month: "2-digit",
+  }).format(new Date());
   const root = await create(page.request, {
     title: "Рабочий проект " + randomUUID(),
     description: "Полное описание рабочего проекта",
@@ -808,8 +813,8 @@ test("a card creates an event across topics with independent questions, preparat
   );
   const title = "Встречи 1–11 " + randomUUID();
   await page.locator("#task-title").fill(title);
-  await page.locator("#task-start").fill("2026-11-01");
-  await page.locator("#task-end").fill("2026-11-11");
+  await page.locator("#task-start").fill(month + "-01");
+  await page.locator("#task-end").fill(month + "-11");
   await page.locator("#task-description").fill("Повестка и материалы");
   await page.locator('[form="task-form"][value="exit"]').click();
   await expect(page.locator("#task-form")).toHaveCount(0);
@@ -845,7 +850,7 @@ test("a card creates an event across topics with independent questions, preparat
     "base64",
   );
   await page
-    .locator('#drawer-root input[type="file"]')
+    .locator("#drawer-root input[data-upload-task]")
     .setInputFiles({ name: "график.png", mimeType: "image/png", buffer: png });
   await page.locator('[form="task-form"][value="exit"]').click();
   await expect(page.locator("#task-form")).toHaveCount(0);
@@ -863,7 +868,7 @@ test("a card creates an event across topics with independent questions, preparat
     .locator('#drawer-root [data-product="child"][data-kind="preparation"]')
     .click();
   await page.locator("#task-title").fill("Купить билеты для поездки");
-  await page.locator("#task-end").fill("2026-11-03");
+  await page.locator("#task-end").fill(month + "-03");
   await page.locator('[form="task-form"][value="exit"]').click();
   await expect(page.locator("#task-form")).toHaveCount(0);
   model = await snapshot(page.request);
@@ -1549,10 +1554,10 @@ test("event outcomes link both ways, search all branches, and combine event filt
   await expect(page.locator("#task-description")).toHaveText(
     "Описание исходной задачи",
   );
-  await expect(page.locator("#card-related-records")).toContainText(
+  await expect(page.locator("#description-outcomes")).toContainText(
     "Итог встречи по бюджетному лимиту",
   );
-  await page.locator('#card-related-records [data-id="' + event + '"]').click();
+  await page.locator('#description-outcomes [data-id="' + event + '"]').click();
   await expect(page.locator("#task-title")).toHaveValue(title);
   await page.locator('[data-tree="size"]').click();
   await expect(page.locator("#card-tree-items")).toBeHidden();
@@ -1829,4 +1834,334 @@ test("Google Calendar opens a prefilled draft with local times and exclusive all
   await page.locator("#event-end-time").fill("");
   expect((await openCalendar()).dates).toBe("20261210/20261212");
   await expect(page.locator("#task-title")).toHaveValue("Встреча & документы");
+});
+
+test("received outcomes are editable in the description and optional in PDF and CSV", async ({
+  page,
+}) => {
+  await login(page);
+  const event = await create(page.request, {
+    kind: "event",
+    title: "Источник результата",
+    outcome: "Сохранённый итог мероприятия",
+  });
+  await create(page.request, {
+    kind: "question",
+    activityId: event,
+    title: "Пункт встречи",
+    outcome: "Сохранённый итог пункта",
+  });
+  const task = await create(page.request, {
+    title: "Задача с итогом",
+    description: "Исходное описание задачи",
+  });
+  await action(page.request, "addOutcomeToTasks", {
+    mode: "existing",
+    sourceId: event,
+    revision: 0,
+    taskIds: [task],
+  });
+  await open(page, task);
+  const editor = page.locator("#description-outcomes [data-rich-editor]");
+  await expect(editor).toHaveText("Сохранённый итог мероприятия");
+  await editor.fill("Исправленный итог в задаче");
+  await page
+    .getByRole("button", { name: "Сохранить и выйти", exact: true })
+    .click();
+  await expect(page.locator("#task-form")).toHaveCount(0);
+  await open(page, task);
+  await expect(editor).toHaveText("Исправленный итог в задаче");
+  await expect(page.locator("#task-description")).toHaveText(
+    "Исходное описание задачи",
+  );
+  await page.locator('.drawer-footer [data-action="meeting-open"]').click();
+  await page
+    .locator("#meeting-root summary")
+    .filter({ hasText: "Содержимое листа" })
+    .click();
+  await page.getByLabel("Описания", { exact: true }).check();
+  await expect(page.locator("#meeting-pages")).toContainText(
+    "Исправленный итог в задаче",
+  );
+  const checkbox = page.getByLabel("Включать итоги");
+  await checkbox.uncheck();
+  await expect(page.locator("#meeting-pages")).toContainText(
+    "Исходное описание задачи",
+  );
+  await expect(page.locator("#meeting-pages")).not.toContainText(
+    "Исправленный итог в задаче",
+  );
+  const getCsv = async () => {
+    const download = page.waitForEvent("download");
+    await page.locator('[data-action="output-csv"]').click();
+    return fs.readFile((await (await download).path())!, "utf8");
+  };
+  expect(await getCsv()).not.toContain("Исправленный итог в задаче");
+  await checkbox.check();
+  expect(await getCsv()).toContain("Исправленный итог в задаче");
+  await page.locator('[data-action="meeting-close"]').click();
+  await page.locator('#description-outcomes [data-id="' + event + '"]').click();
+  await page.locator('.drawer-footer [data-action="meeting-open"]').click();
+  await expect(page.locator("#meeting-pages")).toContainText(
+    "Сохранённый итог мероприятия",
+  );
+  await expect(page.locator("#meeting-pages")).toContainText(
+    "Сохранённый итог пункта",
+  );
+  await checkbox.uncheck();
+  await expect(page.locator("#meeting-pages")).not.toContainText(
+    "Сохранённый итог мероприятия",
+  );
+  await expect(page.locator("#meeting-pages")).not.toContainText(
+    "Сохранённый итог пункта",
+  );
+  await page.locator('[data-action="meeting-close"]').click();
+  await page
+    .getByRole("button", {
+      name: "Назад к задаче «Задача с итогом»",
+      exact: true,
+    })
+    .click();
+  await page.getByRole("button", { name: "Убрать итог", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Сохранить и выйти", exact: true })
+    .click();
+  await expect(page.locator("#task-form")).toHaveCount(0);
+  expect((await current(page.request, task)).eventOutcomes).toEqual([]);
+  expect((await current(page.request, event)).outcome).toBe(
+    "Сохранённый итог мероприятия",
+  );
+});
+
+test("copying a subtask opens an editable event draft and back returns to the actual linked task", async ({
+  page,
+}) => {
+  await login(page);
+  const parent = await create(page.request, {
+    title: "Родитель для копирования",
+    project: "web",
+  });
+  const task = await create(page.request, {
+    title: "Подзадача для копирования",
+    description: "Описание исходной подзадачи",
+    parent,
+    participantIds: ["juraj"],
+  });
+  const other = await create(page.request, {
+    title: "Вторая связанная задача",
+    project: "sp",
+  });
+  const file = await page.request.post("/api/next/items/" + task + "/files", {
+    multipart: {
+      uploadId: randomUUID(),
+      file: {
+        name: "Материал.txt",
+        buffer: Buffer.from("Материал для встречи"),
+        mimeType: "text/plain",
+      },
+    },
+  });
+  expect(file.ok()).toBe(true);
+  await open(page, task);
+  await page.getByRole("button", { name: "Копировать в мероприятие" }).click();
+  await page.getByLabel("Перенести людей").uncheck();
+  await page.getByLabel("Перенести вложения").check();
+  await page.getByRole("button", { name: "Открыть черновик" }).click();
+  await expect(page.locator("#task-title")).toHaveValue(
+    "Подзадача для копирования",
+  );
+  await expect(page.locator("#task-description")).toHaveText(
+    "Описание исходной подзадачи",
+  );
+  await expect(page.locator("#task-start")).toHaveValue("");
+  await expect(page.locator("#drawer-files")).toContainText("Материал.txt");
+  await page.locator("#task-title").fill("Копия с датой");
+  await page.locator("#task-start").fill("2026-12-10");
+  await page.locator("#event-start-time").fill("14:30");
+  await page.getByRole("button", { name: "Сохранить", exact: true }).click();
+  await expect(page).toHaveURL(/task=/);
+  const event = new URL(page.url()).searchParams.get("task")!;
+  const record = await current(page.request, event);
+  expect(record.kind).toBe("event");
+  expect([record.start, record.startTime]).toEqual(["2026-12-10", "14:30"]);
+  expect(record.participants).toEqual([]);
+  expect(record.attachments.map((entry: any) => entry.name)).toEqual([
+    "Материал.txt",
+  ]);
+  expect((await current(page.request, task)).title).toBe(
+    "Подзадача для копирования",
+  );
+  await page
+    .getByRole("button", {
+      name: "Назад к задаче «Подзадача для копирования»",
+      exact: true,
+    })
+    .click();
+  await expect(page.locator("#task-title")).toHaveValue(
+    "Подзадача для копирования",
+  );
+
+  await action(page.request, "linkTasks", {
+    activityId: event,
+    taskIds: [other],
+    requestId: randomUUID(),
+  });
+  await open(page, other);
+  await page
+    .locator('#card-children [data-product="open"][data-id="' + event + '"]')
+    .click();
+  await expect(page.locator("#task-title")).toHaveValue("Копия с датой");
+  await page
+    .getByRole("button", {
+      name: "Назад к задаче «Вторая связанная задача»",
+      exact: true,
+    })
+    .click();
+  await expect(page.locator("#task-title")).toHaveValue(
+    "Вторая связанная задача",
+  );
+});
+
+test("pasted screenshots and chosen images stay in the description and print at the saved size", async ({
+  page,
+}) => {
+  await login(page);
+  await page.locator('.head-actions [data-action="create-event"]').click();
+  const title = "Описание с изображениями " + randomUUID();
+  await page.locator("#task-title").fill(title);
+  const editor = page.locator("#task-description");
+  await editor.fill("Текст перед снимком. Текст после снимка.");
+  await editor.evaluate(async (element) => {
+    element.focus();
+    const range = new Range();
+    range.setStart(element.firstChild!, "Текст перед снимком. ".length);
+    range.collapse(true);
+    const selection = getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    const canvas = document.createElement("canvas");
+    canvas.width = 120;
+    canvas.height = 36;
+    const context = canvas.getContext("2d")!;
+    context.fillStyle = "#234987";
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    const blob = await new Promise<Blob>((resolve) =>
+      canvas.toBlob((value) => resolve(value!)),
+    );
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([blob], "снимок.png", { type: "image/png" }));
+    element.dispatchEvent(
+      new ClipboardEvent("paste", {
+        clipboardData: transfer,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
+  const first = editor.locator("[data-inline-image]").first();
+  await expect(first.locator("img")).toBeVisible();
+  const grip = first.getByRole("slider", { name: "Ширина изображения" });
+  await grip.scrollIntoViewIfNeeded();
+  const bounds = (await grip.boundingBox())!;
+  await page.mouse.move(
+    bounds.x + bounds.width / 2,
+    bounds.y + bounds.height / 2,
+  );
+  await page.mouse.down();
+  await page.mouse.move(
+    bounds.x + bounds.width / 2 - 100,
+    bounds.y + bounds.height / 2,
+    { steps: 6 },
+  );
+  await page.mouse.up();
+  const width = Number(await first.getAttribute("data-image-width"));
+  expect(width).toBeGreaterThanOrEqual(10);
+  expect(width).toBeLessThan(65);
+  await editor.press("Control+End");
+  const chooser = page.waitForEvent("filechooser");
+  await page
+    .getByRole("button", { name: "Вставить изображение", exact: true })
+    .click();
+  await (
+    await chooser
+  ).setFiles({
+    name: "диск.gif",
+    mimeType: "image/gif",
+    buffer: Buffer.from(
+      "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
+      "base64",
+    ),
+  });
+  await expect(editor.locator("[data-inline-image]")).toHaveCount(2);
+
+  let failed = false;
+  await page.route(/\/api\/next\/items\/[^/]+\/files$/, async (route) => {
+    if (!failed && route.request().method() === "POST") {
+      failed = true;
+      await route.fulfill({
+        status: 503,
+        json: { error: "Пробная ошибка загрузки" },
+      });
+    } else await route.continue();
+  });
+  await page.getByRole("button", { name: "Сохранить", exact: true }).click();
+  await expect(page.locator("#task-error")).toContainText(
+    "Пробная ошибка загрузки",
+  );
+  const event = new URL(page.url()).searchParams.get("task")!;
+  expect((await current(page.request, event)).description).not.toContain(
+    "image:",
+  );
+  await expect(editor.locator("[data-inline-image]")).toHaveCount(2);
+  await page
+    .getByRole("button", { name: "Сохранить и выйти", exact: true })
+    .click();
+  await expect(page.locator("#task-form")).toHaveCount(0);
+  await open(page, event);
+  await expect(editor.locator("[data-inline-image]")).toHaveCount(2);
+  await expect(first).toHaveAttribute("data-image-width", String(width));
+  await expect
+    .poll(() =>
+      first
+        .locator("img")
+        .evaluate((image: HTMLImageElement) => image.naturalWidth),
+    )
+    .toBe(120);
+  const saved = await current(page.request, event);
+  expect(
+    saved.description.indexOf(
+      saved.attachments.find((f: any) => f.name === "снимок.png").id,
+    ),
+  ).toBeLessThan(saved.description.indexOf("Текст после снимка"));
+  await page.locator('.drawer-footer [data-action="meeting-open"]').click();
+  const printed = page.locator("#meeting-pages");
+  await expect(printed.locator(".inline-print-image img")).toHaveCount(2);
+  await expect(printed.locator(".print-image img")).toHaveCount(2);
+  await expect(printed.locator(".inline-print-image").first()).toHaveAttribute(
+    "style",
+    "width:" + width + "%",
+  );
+  const order = await printed
+    .locator(".sheet-part.description")
+    .evaluateAll((parts) =>
+      parts
+        .map(
+          (part) => part.querySelector("img")?.alt || part.textContent?.trim(),
+        )
+        .filter(Boolean),
+    );
+  expect(order).toEqual([
+    "Текст перед снимком.",
+    "снимок.png",
+    "Текст после снимка.",
+    "диск.gif",
+  ]);
+  await page.evaluate(() => {
+    window.print = () => {};
+  });
+  await page.locator('[data-action="meeting-print"]').click();
+  await expect(
+    page.locator("#print-output .inline-print-image img"),
+  ).toHaveCount(2);
+  expect((await page.pdf()).subarray(0, 5).toString()).toBe("%PDF-");
 });

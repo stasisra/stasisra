@@ -4,6 +4,7 @@
   let productUI = null;
   const pendingFiles = new Map(),
     noteRequests = new Map();
+  const media = window.WorkspaceMentions;
 
   const $ = (s) => document.querySelector(s),
     $$ = (s) => [...document.querySelectorAll(s)];
@@ -182,6 +183,62 @@
       type: file.type || "application/octet-stream",
     });
   }
+  const rasterTypes = {
+    png: "image/png",
+    jpg: "image/jpeg",
+    jpeg: "image/jpeg",
+    gif: "image/gif",
+    webp: "image/webp",
+    bmp: "image/bmp",
+    avif: "image/avif",
+  };
+  function inlineImageUrl(id) {
+    return pendingFiles.get(id)?.objectUrl || media.imageUrl(id);
+  }
+  function forgetPendingFile(id) {
+    const url = pendingFiles.get(id)?.objectUrl;
+    if (url) URL.revokeObjectURL(url);
+    pendingFiles.delete(id);
+  }
+  function stageInlineImages(files) {
+    const taskId = ui.drawer?.data.id;
+    if (!taskId || ui.drawer.saving) return [];
+    const images = [];
+    for (const original of files) {
+      const ext = original.name.toLowerCase().split(".").at(-1);
+      const type = Object.values(rasterTypes).includes(original.type)
+        ? original.type
+        : Object.hasOwn(rasterTypes, ext)
+          ? rasterTypes[ext]
+          : "";
+      if (!type || !original.size || original.size > 20 * 1024 * 1024) {
+        toast(
+          "Выберите непустое изображение PNG, JPEG, GIF, WebP, BMP или AVIF до 20 МБ",
+        );
+        continue;
+      }
+      const file =
+        type === original.type
+          ? original
+          : new File([original], original.name, { type });
+      const meta = {
+        id: uid(),
+        name: file.name || "Изображение",
+        size: file.size,
+        type,
+        pending: true,
+      };
+      pendingFiles.set(meta.id, {
+        taskId,
+        file,
+        meta,
+        objectUrl: URL.createObjectURL(file),
+      });
+      images.push(meta);
+    }
+    if (images.length) renderActivityFields(taskId);
+    return images;
+  }
   async function uploadOne(taskId, entry) {
     const form = new FormData();
     form.set("file", entry.file);
@@ -190,7 +247,19 @@
       "/api/next/items/" + encodeURIComponent(taskId) + "/files",
       { method: "POST", body: form },
     );
-    pendingFiles.delete(entry.meta.id);
+    if (entry.objectUrl)
+      for (const picture of $$("#task-description [data-inline-image]"))
+        if (picture.dataset.inlineImage === entry.meta.id)
+          picture.querySelector("img").src = media.imageUrl(entry.meta.id);
+    forgetPendingFile(entry.meta.id);
+  }
+  async function uploadPendingFiles(id, files) {
+    if (!files.length) return;
+    try {
+      for (const entry of files) await uploadOne(id, entry);
+    } finally {
+      acceptModel(await getWorkspace());
+    }
   }
   async function uploadFiles(input) {
     const id = input.dataset.uploadTask,
@@ -265,7 +334,9 @@
       activityId: ui.drawer.data.activityId || null,
       linkedTaskId: ui.drawer.data.linkedTaskId || null,
       originItemId: ui.drawer.data.originItemId || null,
+      copyFromTask: ui.drawer.id ? undefined : ui.drawer.data.copyFromTask,
       outcome: String(values.get("outcome") || ""),
+      outcomeChanges: productUI.outcomeChanges(),
       comments: ui.drawer.id
         ? []
         : ui.drawer.data.comments.map((c) => ({
@@ -307,7 +378,7 @@
     }
     if (ui.drawer) {
       for (const [key, value] of pendingFiles)
-        if (value.taskId === ui.drawer.data.id) pendingFiles.delete(key);
+        if (value.taskId === ui.drawer.data.id) forgetPendingFile(key);
     }
     ui.drawer = null;
     $("#drawer-root").innerHTML = "";
@@ -336,18 +407,37 @@
       form.setAttribute("aria-busy", "true");
       for (const button of buttons) busyButton(button, true);
       const changed = wasNew || drawer.baseline !== JSON.stringify(data);
+      const inlineIds = new Set(
+        media.images(data.description).map((image) => image.id),
+      );
+      const inline = [];
+      for (const [fileId, entry] of pendingFiles) {
+        if (entry.taskId !== id || !entry.objectUrl) continue;
+        if (inlineIds.has(fileId)) inline.push(entry);
+        else forgetPendingFile(fileId);
+      }
+      if (wasNew && inline.length) {
+        // The attachment endpoint needs an existing card. Commit text references
+        // after their files have been uploaded, including when a save is retried.
+        await mutate("createTask", {
+          ...data,
+          description: media.withoutImages(
+            data.description,
+            new Set(inline.map((entry) => entry.meta.id)),
+          ),
+        });
+        productUI.cardSaved(task(id), { partial: true });
+        data.revision = drawer.data.revision;
+        data.copyFromTask = undefined;
+        data.comments = [];
+      }
+      await uploadPendingFiles(id, inline);
       if (changed) {
-        await mutate(wasNew ? "createTask" : "saveTask", data);
+        await mutate(drawer.id ? "saveTask" : "createTask", data);
         productUI.cardSaved(task(id));
       }
       const files = [...pendingFiles.values()].filter((f) => f.taskId === id);
-      if (files.length) {
-        try {
-          for (const entry of files) await uploadOne(id, entry);
-        } finally {
-          acceptModel(await getWorkspace());
-        }
-      }
+      await uploadPendingFiles(id, files);
       if (exit) closeDrawer(true);
       else {
         renderActivityFields(id);
@@ -590,6 +680,15 @@
   function askRemoveFile(id, fileId) {
     const file = allFiles(id).find((f) => f.id === fileId);
     if (!file) return;
+    if (
+      ui.drawer?.data.id === id &&
+      media
+        .images(captureTaskForm($("#task-form")).description)
+        .some((image) => image.id === fileId)
+    ) {
+      toast("Уберите изображение из описания и сохраните карточку");
+      return;
+    }
     modal(
       "Убрать файл?",
       `<p class="activity-empty">${E(file.name)}. Задача и обсуждение сохранятся.</p>`,
@@ -599,8 +698,20 @@
   }
   async function removeFile(id, fileId) {
     try {
-      if (pendingFiles.has(fileId)) pendingFiles.delete(fileId);
-      else {
+      if (pendingFiles.has(fileId)) forgetPendingFile(fileId);
+      else if (
+        !task(id) &&
+        ui.drawer?.data.id === id &&
+        ui.drawer.data.copyFromTask
+      ) {
+        const draft = ui.drawer.data;
+        draft.copyFromTask.attachments = draft.copyFromTask.attachments.filter(
+          (id) => id !== fileId,
+        );
+        draft.attachments = draft.attachments.filter(
+          (file) => file.id !== fileId,
+        );
+      } else {
         await checkedFetch(
           "/api/next/files/" +
             encodeURIComponent(fileId) +
@@ -2381,6 +2492,7 @@
     noteLayout: "below",
     questions: "open",
     comments: "last",
+    outcomes: true,
     description: false,
     contactData: true,
     images: true,
@@ -2670,7 +2782,7 @@
         )
         .join("")}</div>${
         meeting.sourceMode === "branch" ? outputBranchPicker() : ""
-      }${queryControls(meeting.queryDraft, "output")}<div class="output-summary" id="output-summary"></div><details ${meeting.format === "list" ? "open" : ""}><summary>${meeting.format === "list" ? "Столбцы списка" : "Содержимое листа"}</summary>${meeting.format === "list" ? `<div class="meeting-checks">${columns}</div>` : ""}<div class="twocol"><div class="field"><label>Вопросы</label>${meetingSelect(
+      }${queryControls(meeting.queryDraft, "output")}<div class="output-summary" id="output-summary"></div>${meetingCheckbox("outcomes", "Включать итоги")}<details ${meeting.format === "list" ? "open" : ""}><summary>${meeting.format === "list" ? "Столбцы списка" : "Содержимое листа"}</summary>${meeting.format === "list" ? `<div class="meeting-checks">${columns}</div>` : ""}<div class="twocol"><div class="field"><label>Вопросы</label>${meetingSelect(
         "questions",
         [
           ["open", "Открытые"],
@@ -2917,7 +3029,7 @@
       node = document.createElement("article");
     node.className = "meeting-entry ordinary-row";
     node.dataset.sheetTask = block.id;
-    node.innerHTML = `<div class="sheet-table-cells">${meeting.columns.map((key) => `<div class="${key === "title" ? "list-task-title" : ""}">${E(outputCell(t, key))}${key === "title" && continued ? " · продолжение" : ""}${key === "title" && t.parent ? `<div class="list-task-parent">Внутри: ${E(printTask(t.parent)?.title || "")}</div>` : ""}</div>`).join("")}</div>${parts.length ? `<div class="sheet-materials">${parts.map((p) => `<div class="sheet-part ${p.type}">${p.label ? `<strong>${E(p.label)}</strong>` : ""}${printPart(p)}</div>`).join("")}</div>` : ""}`;
+    node.innerHTML = `<div class="sheet-table-cells">${meeting.columns.map((key) => `<div class="${key === "title" ? "list-task-title" : ""}">${E(outputCell(t, key))}${key === "title" && continued ? " · продолжение" : ""}${key === "title" && t.parent ? `<div class="list-task-parent">Внутри: ${E(printTask(t.parent)?.title || "")}</div>` : ""}</div>`).join("")}</div>${parts.length ? `<div class="sheet-materials">${parts.map((p) => `<div class="sheet-part ${p.type}${p.type === "outcome" ? " comment" : ""}">${p.label ? `<strong>${E(p.label)}</strong>` : ""}${printPart(p)}</div>`).join("")}</div>` : ""}`;
     return node;
   }
   function meetingEntry(
@@ -2991,6 +3103,7 @@
     if (!meeting?.valid || queryPending("output")) return;
     const extras = [
       ...(meeting.description ? [["description", "Описание"]] : []),
+      ...(meeting.outcomes ? [["outcome", "Итоги"]] : []),
       ...(meeting.questions !== "none" ? [["question", "Вопросы"]] : []),
       ...(meeting.comments !== "none" ? [["comment", "Комментарии"]] : []),
       ...(meeting.files ? [["files", "Вложения"]] : []),
@@ -3208,9 +3321,10 @@
   }
   function meetingParts(t) {
     const parts = [];
-    const M = window.WorkspaceMentions;
-    const rich = (type, raw, label) => {
-      const runs = M.printRuns(raw);
+    const inlineImages = new Set(
+      media.images(t.description).map((image) => image.id),
+    );
+    const rich = (type, raw, label, runs = media.printRuns(raw)) => {
       parts.push({
         type,
         label,
@@ -3218,18 +3332,38 @@
         text: runs.map((run) => run.text).join(""),
       });
     };
-    if (meeting.description && t.description)
-      rich(
-        "description",
-        meeting.contactData ? t.description : M.withoutContacts(t.description),
-      );
-    if (t.outcome) rich("comment", t.outcome, "Итоги / договорённости");
-    for (const outcome of t.eventOutcomes || [])
-      rich(
-        "comment",
-        outcome.text,
-        "Итоги мероприятия · " + outcome.eventTitle,
-      );
+    if (meeting.description && t.description) {
+      const description = meeting.contactData
+        ? t.description
+        : media.withoutContacts(t.description);
+      if (meeting.images && inlineImages.size) {
+        for (const piece of media.printParts(description)) {
+          if (piece.runs) rich("description", "", undefined, piece.runs);
+          else {
+            const image = piece.image;
+            const url = printImageUrls.get(image.id);
+            if (url || printImageUrls.has(image.id))
+              parts.push({
+                type: "description",
+                text: url
+                  ? image.name
+                  : "Изображение недоступно · " + image.name,
+                image: url,
+                imageWidth: image.width,
+              });
+          }
+        }
+      } else rich("description", media.withoutImages(description));
+    }
+    if (meeting.outcomes) {
+      if (t.outcome) rich("outcome", t.outcome, "Итоги / договорённости");
+      for (const outcome of t.eventOutcomes || [])
+        rich(
+          "outcome",
+          outcome.text,
+          "Итоги мероприятия · " + outcome.eventTitle,
+        );
+    }
     const questions = t.comments.filter(
       (c) =>
         c.kind === "question" &&
@@ -3250,7 +3384,9 @@
         : [])
       rich("comment", c.text, "Комментарий");
     if (meeting.images)
-      for (const file of t.attachments.filter(imageMaterial)) {
+      for (const file of t.attachments.filter(
+        (entry) => imageMaterial(entry) && !inlineImages.has(entry.id),
+      )) {
         const url = printImageUrls.get(file.id);
         if (url)
           parts.push({
@@ -3275,6 +3411,8 @@
     return parts;
   }
   function printPart(part) {
+    if (part.image && part.imageWidth)
+      return `<figure class="print-image inline-print-image" style="width:${E(part.imageWidth)}%"><img src="${E(part.image)}" alt="${E(part.text)}"></figure>`;
     if (part.image)
       return `<figure class="print-image"><img src="${E(part.image)}" alt="${E(part.text)}"><figcaption>${E(part.text)}</figcaption></figure>`;
     return part.runs
@@ -3298,7 +3436,7 @@
     const title = continued
       ? block.title.slice(0, 120) + " · продолжение"
       : block.title;
-    node.innerHTML = `${block.path ? `<div class="sheet-path">${E(block.path)}</div>` : ""}<h2>${block.number ? `<span class="sheet-check"></span><span class="sheet-item-number">${E(block.number)}.</span>` : ""}<span>${E(title)}</span></h2>${block.metadata ? `<div class="sheet-item-meta">${E(block.metadata)}</div>` : ""}<div class="sheet-entry-grid ${meeting.noteLayout === "right" && !block.summary ? "notes-right" : ""}"><div class="sheet-materials">${parts.map((p) => `<div class="sheet-part ${p.type}">${p.label ? `<strong>${E(p.label)}</strong>` : ""}${printPart(p)}</div>`).join("")}</div>${notes ? writeLines(block.summary ? 3 : meeting.lines, block.summary ? "Решения, договорённости и следующие шаги" : "Решение / ответственный / срок") : ""}</div>`;
+    node.innerHTML = `${block.path ? `<div class="sheet-path">${E(block.path)}</div>` : ""}<h2>${block.number ? `<span class="sheet-check"></span><span class="sheet-item-number">${E(block.number)}.</span>` : ""}<span>${E(title)}</span></h2>${block.metadata ? `<div class="sheet-item-meta">${E(block.metadata)}</div>` : ""}<div class="sheet-entry-grid ${meeting.noteLayout === "right" && !block.summary ? "notes-right" : ""}"><div class="sheet-materials">${parts.map((p) => `<div class="sheet-part ${p.type}${p.type === "outcome" ? " comment" : ""}">${p.label ? `<strong>${E(p.label)}</strong>` : ""}${printPart(p)}</div>`).join("")}</div>${notes ? writeLines(block.summary ? 3 : meeting.lines, block.summary ? "Решения, договорённости и следующие шаги" : "Решение / ответственный / срок") : ""}</div>`;
     return node;
   }
   function slicePrintPart(part, from, to) {
@@ -3685,7 +3823,10 @@
         openTask(null, null, null, "event");
         break;
       case "event-from-task":
-        openTask(null, null, null, "event", { originItemId: id });
+        openTask(null, null, null, "event", {
+          originItemId: id,
+          returnTo: { id },
+        });
         break;
       case "add-to-project":
         openTask(null, null, id);
@@ -3816,10 +3957,14 @@
       case "confirm-reload-card":
         void (async () => {
           try {
+            const frame = productUI.cardFrame();
             acceptModel(await getWorkspace(), true);
             closeModal();
             closeDrawer(true);
-            openTask(id);
+            openTask(id, null, null, "task", {
+              returnTo: frame?.previous,
+              scrollTop: frame?.scrollTop,
+            });
             render();
           } catch (e) {
             toast(e.message);
@@ -4031,6 +4176,8 @@
     notesHtml,
     noteComposer,
     activitySummary,
+    stageInlineImages,
+    inlineImageUrl,
     manage,
     modal,
     closeModal,

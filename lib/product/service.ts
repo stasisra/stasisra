@@ -9,6 +9,7 @@ import {
   WorkspaceError,
 } from "../workspace/database";
 import type { SessionUser } from "../session";
+import { inlineImageIds, isRasterImage } from "./media";
 export type Row = Record<string, any>;
 export const ID = z
   .string()
@@ -36,6 +37,10 @@ const input = z.object({
   title: z.string().trim().max(1000).default(""),
   description: z.string().max(100000).default(""),
   outcome: z.string().max(100000).default(""),
+  outcomeChanges: z
+    .array(z.object({ id: ID, text: z.string().max(100000).nullable() }))
+    .max(200)
+    .optional(),
   kind: kinds.default("task"),
   eventType: z.enum(["", "meeting", "trip", "call", "other"]).optional(),
   project: z.string().max(100).default(""),
@@ -43,6 +48,7 @@ const input = z.object({
   activityId: z.string().max(100).nullable().default(null),
   linkedTaskId: z.string().max(100).nullable().default(null),
   originItemId: z.string().max(100).nullable().default(null),
+  copyFromTask: z.object({ attachments: z.array(ID).max(1000) }).optional(),
   topics: z.array(ID).max(100).default([]),
   counterparties: z.array(ID).max(200).default([]),
   participantIds: z.array(ID).max(200).optional(),
@@ -227,6 +233,7 @@ function saveItem(
   user: SessionUser,
   raw: unknown,
   create: boolean,
+  materialSource?: string,
 ) {
   const data = input.parse(raw),
     old = getRow(db, "ContentItem", data.id),
@@ -325,6 +332,36 @@ function saveItem(
       throw new WorkspaceError("Выбранная тема скрыта");
   }
   if (data.originItemId) need(db, "ContentItem", data.originItemId);
+  if (
+    data.copyFromTask &&
+    (!create ||
+      data.kind !== "event" ||
+      !data.originItemId ||
+      need(db, "ContentItem", data.originItemId).kind !== "task")
+  )
+    throw new WorkspaceError("Выберите исходную задачу для мероприятия");
+  const inlineIds = inlineImageIds(data.description);
+  const copiedFiles = data.copyFromTask
+    ? new Set([...data.copyFromTask.attachments, ...inlineIds])
+    : new Set<string>();
+  const fileOwner = data.copyFromTask
+    ? data.originItemId
+    : materialSource || data.id;
+  const findFile = db.prepare(
+    "SELECT f.type FROM ItemFile x JOIN ContentFile f ON f.id=x.fileId WHERE x.itemId=? AND x.fileId=?",
+  );
+  for (const id of new Set([...inlineIds, ...copiedFiles])) {
+    const file = findFile.get(fileOwner, id) as { type: string } | undefined;
+    if (!file)
+      throw new WorkspaceError(
+        "Материал недоступен. Добавьте его к карточке заново.",
+        409,
+      );
+    if (inlineIds.has(id) && !isRasterImage(file.type))
+      throw new WorkspaceError(
+        "Выберите изображение в формате PNG, JPEG, GIF, WebP, BMP или AVIF",
+      );
+  }
   const title =
     data.title || (linked ? need(db, "ContentItem", linked).title : "");
   if (!title) throw new WorkspaceError("Введите название");
@@ -362,7 +399,32 @@ function saveItem(
       data.eventType,
       data.id,
     );
+  const bindFile = db.prepare(
+    "INSERT INTO ItemFile(itemId,fileId) VALUES(?,?)",
+  );
+  for (const id of copiedFiles) bindFile.run(data.id, id);
   setPeople(db, data.id, data);
+  if (data.outcomeChanges?.length) {
+    if (create || data.kind !== "task")
+      throw new WorkspaceError("Выберите существующую рабочую задачу");
+    const update = db.prepare(
+      "UPDATE EventOutcomeTask SET body=?,updatedAt=? WHERE id=? AND taskId=?",
+    );
+    const remove = db.prepare(
+      "DELETE FROM EventOutcomeTask WHERE id=? AND taskId=?",
+    );
+    for (const change of data.outcomeChanges) {
+      const result =
+        change.text === null
+          ? remove.run(change.id, data.id)
+          : update.run(change.text, now, change.id, data.id);
+      if (!result.changes)
+        throw new WorkspaceError(
+          "Итог изменился в другом окне. Загрузите актуальную карточку.",
+          409,
+        );
+    }
+  }
   if (create)
     db.prepare(
       "UPDATE ContentItem SET position=(SELECT COALESCE(MAX(position),-1)+1 FROM ContentItem WHERE id<>?) WHERE id=?",
@@ -377,7 +439,12 @@ function saveItem(
       );
   if (create)
     for (const note of data.comments) insertNote(db, user, data.id, note);
-  if (create && data.kind === "event" && data.originItemId) {
+  if (
+    create &&
+    data.kind === "event" &&
+    data.originItemId &&
+    !data.copyFromTask
+  ) {
     const origin = need(db, "ContentItem", data.originItemId);
     const taskId =
       origin.kind === "task"
@@ -771,6 +838,7 @@ function addOutcomeToTasks(
         sourceId: ID,
         revision: z.number().int().min(0),
         taskIds: z.array(ID).min(1).max(200),
+        replaceExisting: z.boolean().default(false),
       }),
       z.object({
         mode: z.literal("new"),
@@ -810,12 +878,15 @@ function addOutcomeToTasks(
   const insert = db.prepare(
     "INSERT INTO EventOutcomeTask(id,sourceItemId,taskId,body,sourceTitle,eventTitle,createdAt,updatedAt) VALUES(?,?,?,?,?,?,?,?) " +
       "ON CONFLICT(sourceItemId,taskId) DO UPDATE SET body=excluded.body,sourceTitle=excluded.sourceTitle,eventTitle=excluded.eventTitle,updatedAt=excluded.updatedAt " +
-      "WHERE body<>excluded.body OR sourceTitle<>excluded.sourceTitle OR eventTitle<>excluded.eventTitle",
+      "WHERE ? AND (body<>excluded.body OR sourceTitle<>excluded.sourceTitle OR eventTitle<>excluded.eventTitle)",
+  );
+  const revise = db.prepare(
+    "UPDATE ContentItem SET revision=revision+1,updatedAt=? WHERE id=?",
   );
   for (const id of taskIds) {
     if (need(db, "ContentItem", id).kind !== "task")
       throw new WorkspaceError("Выберите рабочие задачи");
-    insert.run(
+    const result = insert.run(
       randomUUID(),
       source.id,
       id,
@@ -824,7 +895,9 @@ function addOutcomeToTasks(
       event.title,
       now,
       now,
+      request.mode === "existing" && request.replaceExisting ? 1 : 0,
     );
+    if (result.changes) revise.run(now, id);
   }
 }
 function promote(db: Database.Database, user: SessionUser, data: Row) {
@@ -873,6 +946,7 @@ function promote(db: Database.Database, user: SessionUser, data: Row) {
         status: item.status,
       },
       true,
+      item.id,
     );
     for (const [table, column] of [
       ["ItemContact", "contactId,role"],
@@ -1005,6 +1079,7 @@ export function productSnapshot(db: Database.Database, user: SessionUser) {
           sourceTitle: source?.title || o.sourceTitle,
           eventId: event?.id || null,
           eventTitle: event?.title || o.eventTitle,
+          eventDate: event?.startDate || event?.endDate || "",
         };
       }),
       counterparties: assigned

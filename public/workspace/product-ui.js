@@ -20,16 +20,33 @@ window.createProductUI = function (ctx) {
   };
   const events = window.createEventTools(ctx);
   const expandedQuestions = new Set();
+  function cardFrame() {
+    const drawer = ui().drawer;
+    return (
+      drawer && {
+        id: drawer.data.id,
+        scrollTop: $("#task-form")?.scrollTop || 0,
+        previous: drawer.returnTo,
+      }
+    );
+  }
   async function navigate(id) {
     if (ui().drawer?.saving) return;
     if (!item(id)) {
       ctx.toast("Запись удалена или недоступна; текст упоминания сохранён");
       return;
     }
+    const from = cardFrame();
+    if (from?.id === id) return;
+    let returning = from?.previous;
+    while (returning && returning.id !== id) returning = returning.previous;
     if (ui().drawer && ctx.dirty()) {
       if (!(await ctx.saveTask($("#task-form"), { exit: true }))) return;
     } else if (ui().drawer) ctx.closeDrawer(true);
-    openCard(id);
+    openCard(id, null, null, "task", {
+      returnTo: returning ? returning.previous : from,
+      scrollTop: returning?.scrollTop,
+    });
   }
   const tools = window.createCardTools({
     ...ctx,
@@ -186,6 +203,7 @@ window.createProductUI = function (ctx) {
       revision: 0,
       comments: [],
       attachments: [],
+      ...extra.prefill,
     };
   }
   function savedActions(id, kind) {
@@ -227,7 +245,15 @@ window.createProductUI = function (ctx) {
     data.counterparties ||= [];
     data.participantIds ||= [];
     data.manualTopics ||= [];
-    ui().drawer = { id, parent, project: projectId, kind: data.kind, data };
+    ui().drawer = {
+      id,
+      parent,
+      project: projectId,
+      kind: data.kind,
+      data,
+      returnTo: extra.returnTo,
+      removedOutcomes: new Set(),
+    };
     const isEvent = data.kind === "event",
       work = data.kind === "task",
       agenda = !work && !isEvent;
@@ -258,9 +284,12 @@ window.createProductUI = function (ctx) {
           '<span class="muted">Темы можно добавить в справочнике</span>'
         }</div><small>Темы связанных рабочих задач также учитываются автоматически.</small></div>`
       : "";
-    const context = agenda
-      ? `<button type="button" class="textbtn" data-product="open" data-id="${E(data.activityId)}">← Вернуться к мероприятию</button>`
-      : "";
+    const previous = item(extra.returnTo?.id);
+    const context = previous
+      ? `<button type="button" class="textbtn" data-product="open" data-id="${E(previous.id)}">Назад ${previous.kind === "task" ? "к задаче" : previous.kind === "event" ? "к мероприятию" : "к пункту"} «${E(previous.title)}»</button>`
+      : agenda
+        ? `<button type="button" class="textbtn" data-product="open" data-id="${E(data.activityId)}">Вернуться к мероприятию</button>`
+        : "";
     const ref =
       data.kind === "reference"
         ? `<div class="info-box">${data.linkedTaskId ? `Рабочая задача: <button type="button" class="textbtn" data-product="open" data-id="${E(data.linkedTaskId)}">${E(data.workingTitle || item(data.linkedTaskId)?.title || data.title)} ↗</button><br>Здесь — вопросы и назначения на это мероприятие. Рабочая карточка сохраняет свои назначения.` : "Связанная рабочая задача удалена. Содержание обсуждения сохранено."}</div>`
@@ -282,7 +311,7 @@ window.createProductUI = function (ctx) {
       `<textarea id="item-outcome" name="outcome" placeholder="Что решили, какие следующие действия">${E(data.outcome)}</textarea>`,
     );
     $("#drawer-root").innerHTML =
-      `<div class="backdrop" data-action="close-drawer"></div><section class="drawer" role="dialog" aria-modal="true" aria-label="${E(labels[data.kind])}"><div class="drawer-head"><div class="eyebrow"><span>${id ? "КАРТОЧКА" : "СОЗДАНИЕ"} · ${E(labels[data.kind])}</span><button class="tinybtn" data-action="close-drawer" aria-label="Закрыть карточку">${icon("close")}</button></div><h2>${E(id ? data.title : labels[data.kind])}</h2>${context}</div><form id="task-form" class="drawer-body"><div id="task-error"></div><input type="hidden" name="kind" value="${E(data.kind)}">${ref}${field("Название", "task-title", `<input id="task-title" name="title" maxlength="1000" required placeholder="Короткое название" value="${E(data.title)}">`)}${scope}${typeField}${topics}${field(isEvent ? "Родительское мероприятие" : "Родительская запись", "task-parent", `<select id="task-parent" name="parent">${parentOptions(data)}</select>`)}${field(isEvent ? "Содержание и цель" : data.kind === "reference" ? "Что обсудить" : "Описание / проблематика", "task-description", `<textarea id="task-description" name="description" placeholder="Свободное описание">${E(data.description)}</textarea>`)}<div class="field"><span class="field-label">Теги</span><div class="tag-chips" id="task-tags"></div><div class="tag-add"><input id="task-tag-input" list="tag-suggestions" placeholder="Выбрать или создать тег" maxlength="200"><button class="btn" type="button" data-product="add-tag">Добавить тег</button></div><datalist id="tag-suggestions">${model()
+      `<div class="backdrop" data-action="close-drawer"></div><section class="drawer" role="dialog" aria-modal="true" aria-label="${E(labels[data.kind])}"><div class="drawer-head"><div class="eyebrow"><span>${id ? "КАРТОЧКА" : "СОЗДАНИЕ"} · ${E(labels[data.kind])}</span><button class="tinybtn" data-action="close-drawer" aria-label="Закрыть карточку">${icon("close")}</button></div><h2>${E(id ? data.title : labels[data.kind])}</h2>${context}</div><form id="task-form" class="drawer-body"><div id="task-error"></div><input type="hidden" name="kind" value="${E(data.kind)}">${ref}${field("Название", "task-title", `<input id="task-title" name="title" maxlength="1000" required placeholder="Короткое название" value="${E(data.title)}">`)}${scope}${typeField}${topics}${field(isEvent ? "Родительское мероприятие" : "Родительская запись", "task-parent", `<select id="task-parent" name="parent">${parentOptions(data)}</select>`)}<div class="description-content">${field(isEvent ? "Содержание и цель" : data.kind === "reference" ? "Что обсудить" : "Описание / проблематика", "task-description", `<textarea id="task-description" name="description" placeholder="Свободное описание">${E(data.description)}</textarea>`)}<div id="description-outcomes">${events.receivedFields(data)}</div></div><div class="field"><span class="field-label">Теги</span><div class="tag-chips" id="task-tags"></div><div class="tag-add"><input id="task-tag-input" list="tag-suggestions" placeholder="Выбрать или создать тег" maxlength="200"><button class="btn" type="button" data-product="add-tag">Добавить тег</button></div><datalist id="tag-suggestions">${model()
         .tags.filter((t) => !t.archived)
         .map((t) => `<option value="${E(t.name)}"></option>`)
         .join(
@@ -299,19 +328,21 @@ window.createProductUI = function (ctx) {
               `<option value="${id}" ${id === data.status ? "selected" : ""}>${E(name)}</option>`,
           )
           .join("")}</select>`,
-      )}${work ? field("Выполнение, %", "task-percent", `<input id="task-percent" name="percent" type="number" min="0" max="100" value="${data.percent}">`) : ""}</div>${outcomeField}${work ? "" : '<button class="btn" type="button" data-product="add-outcome">Добавить итог в задачи</button>'}<div id="card-related-records"></div><section class="activity-section"><div class="activity-heading">${isEvent ? "Содержание, вопросы и подготовка" : "Подзадачи и мероприятия"}</div><div class="card-child-actions"><button class="btn" type="button" data-product="child" data-kind="${work ? "task" : "preparation"}">${work ? "＋ Подзадача" : "＋ Дело по подготовке"}</button>${isEvent || agenda ? '<button class="btn" type="button" data-product="child" data-kind="question">＋ Вопрос</button><button class="btn" type="button" data-product="child" data-kind="note">＋ Заметка / материал</button>' : ""}<button class="btn" type="button" data-product="child" data-kind="event">＋ Мероприятие</button>${isEvent ? '<button class="btn" type="button" data-product="link-tasks">Добавить задачи из тем</button>' : ""}</div><small>${id ? "Новые записи можно добавлять прямо из карточки." : "При добавлении дочерней записи сначала сохранится эта карточка."}</small>${isEvent ? `<div class="agenda-filter"><input id="agenda-search" placeholder="Поиск по повестке" aria-label="Поиск по повестке"><select id="agenda-counterparty" aria-label="Контрагент в повестке">${ctx.options(model().contacts, "", "Все контрагенты")}</select></div>` : ""}<div id="card-children"></div></section><section class="activity-section"><div class="activity-heading">${icon("paperclip", true)} Файлы и графики</div><div id="drawer-files">${ctx.attachmentList(original || data)}</div><label class="upload-zone">${icon("plus", true)} Прикрепить файлы<input type="file" multiple data-upload-task="${E(data.id)}" aria-label="Прикрепить файлы" hidden></label><small>DOCX, Excel, PDF, изображения и текст — просмотр здесь. Оригиналы сохраняются.</small></section><section class="activity-section"><div class="activity-heading">Комментарии и вопросы</div><div id="comment-list">${ctx.notesHtml(original || data)}</div>${ctx.noteComposer(original || data, "drawer")}</section>${data.legacyTags ? `<details><summary>Исходные теги</summary><p>${E(data.legacyTags)}</p></details>` : ""}</form><div class="drawer-footer"><button class="btn primary" type="submit" form="task-form" value="stay">Сохранить</button><button class="btn" type="submit" form="task-form" value="exit">Сохранить и выйти</button><button class="btn" data-action="close-drawer">Отмена</button>${isEvent ? '<button class="btn" type="button" data-product="google-calendar">Google Calendar</button>' : ""}<div id="card-saved-actions">${savedActions(id, data.kind)}</div></div></section>`;
+      )}${work ? field("Выполнение, %", "task-percent", `<input id="task-percent" name="percent" type="number" min="0" max="100" value="${data.percent}">`) : ""}</div>${outcomeField}${work ? "" : '<button class="btn" type="button" data-product="add-outcome">Добавить итог в задачи</button>'}<div id="card-related-records"></div><section class="activity-section"><div class="activity-heading">${isEvent ? "Содержание, вопросы и подготовка" : "Подзадачи и мероприятия"}</div><div class="card-child-actions"><button class="btn" type="button" data-product="child" data-kind="${work ? "task" : "preparation"}">${work ? "＋ Подзадача" : "＋ Дело по подготовке"}</button>${isEvent || agenda ? '<button class="btn" type="button" data-product="child" data-kind="question">＋ Вопрос</button><button class="btn" type="button" data-product="child" data-kind="note">＋ Заметка / материал</button>' : ""}<button class="btn" type="button" data-product="child" data-kind="event">＋ Мероприятие</button>${work ? '<button class="btn" type="button" data-product="copy-event">Копировать в мероприятие</button>' : ""}${isEvent ? '<button class="btn" type="button" data-product="link-tasks">Добавить задачи из тем</button>' : ""}</div><small>${id ? "Новые записи можно добавлять прямо из карточки." : "При добавлении дочерней записи сначала сохранится эта карточка."}</small>${isEvent ? `<div class="agenda-filter"><input id="agenda-search" placeholder="Поиск по повестке" aria-label="Поиск по повестке"><select id="agenda-counterparty" aria-label="Контрагент в повестке">${ctx.options(model().contacts, "", "Все контрагенты")}</select></div>` : ""}<div id="card-children"></div></section><section class="activity-section"><div class="activity-heading">${icon("paperclip", true)} Файлы и графики</div><div id="drawer-files">${ctx.attachmentList(original || data)}</div><label class="upload-zone">${icon("plus", true)} Прикрепить файлы<input type="file" multiple data-upload-task="${E(data.id)}" aria-label="Прикрепить файлы" hidden></label><small>DOCX, Excel, PDF, изображения и текст — просмотр здесь. Оригиналы сохраняются.</small></section><section class="activity-section"><div class="activity-heading">Комментарии и вопросы</div><div id="comment-list">${ctx.notesHtml(original || data)}</div>${ctx.noteComposer(original || data, "drawer")}</section>${data.legacyTags ? `<details><summary>Исходные теги</summary><p>${E(data.legacyTags)}</p></details>` : ""}</form><div class="drawer-footer"><button class="btn primary" type="submit" form="task-form" value="stay">Сохранить</button><button class="btn" type="submit" form="task-form" value="exit">Сохранить и выйти</button><button class="btn" data-action="close-drawer">Отмена</button>${isEvent ? '<button class="btn" type="button" data-product="google-calendar">Google Calendar</button>' : ""}<div id="card-saved-actions">${savedActions(id, data.kind)}</div></div></section>`;
     renderTags();
     renderChildren();
     tree.attach(data);
     tools.attachCard();
     ui().drawer.baseline = ctx.signature();
     $("#task-title").focus();
+    if (extra.scrollTop) $("#task-form").scrollTop = extra.scrollTop;
     cardLocation(id, data.kind);
   }
-  function cardSaved(saved) {
+  function cardSaved(saved, { partial = false } = {}) {
     const drawer = ui().drawer;
     drawer.id = saved.id;
     drawer.data = structuredClone(saved);
+    drawer.removedOutcomes.clear();
     $("#drawer-root .drawer-head h2").textContent = saved.title;
     $("#drawer-root .drawer-head .eyebrow span").textContent =
       "КАРТОЧКА · " + labels[saved.kind];
@@ -319,8 +350,21 @@ window.createProductUI = function (ctx) {
       $("#card-saved-actions").innerHTML = savedActions(saved.id, saved.kind);
     $("#task-tag-input").value = "";
     renderTags();
-    drawer.baseline = ctx.signature();
+    if (!partial) drawer.baseline = ctx.signature();
     cardLocation(saved.id, saved.kind);
+  }
+  function outcomeChanges() {
+    const drawer = ui().drawer;
+    return (drawer.data.eventOutcomes || []).flatMap((outcome) => {
+      if (drawer.removedOutcomes.has(outcome.id))
+        return [{ id: outcome.id, text: null }];
+      const source = document.getElementById(
+        "received-outcome-" + outcome.id + "-source",
+      );
+      return source?.dataset.edited && source.value !== outcome.text
+        ? [{ id: outcome.id, text: source.value }]
+        : [];
+    });
   }
   function renderChildren() {
     if (!$("#card-children") || !ui().drawer) return;
@@ -405,7 +449,8 @@ window.createProductUI = function (ctx) {
   }
   async function addFromCard(kind) {
     if (ui().drawer?.saving) return;
-    const sourceId = ui().drawer?.data.id;
+    const from = cardFrame();
+    const sourceId = from?.id;
     if (!sourceId) return;
     if (!ui().drawer.id || ctx.dirty()) {
       if (!(await ctx.saveTask($("#task-form"), { exit: true }))) return;
@@ -416,11 +461,70 @@ window.createProductUI = function (ctx) {
       const parent = source.kind === "event" ? source.id : source.activityId;
       ctx.openTask(null, parent || null, null, "event", {
         originItemId: source.id,
+        returnTo: from,
       });
     } else
       ctx.openTask(null, source.id, null, kind, {
         activityId: source.kind === "event" ? source.id : source.activityId,
+        returnTo: from,
       });
+  }
+  function chooseEventCopy() {
+    ctx.modal(
+      "Копировать задачу в мероприятие",
+      '<label class="meeting-option"><input id="copy-event-people" type="checkbox" checked>Перенести людей</label><label class="meeting-option"><input id="copy-event-files" type="checkbox">Перенести вложения</label>',
+      '<button class="btn" type="button" data-action="close-modal">Отмена</button><button class="btn primary" type="button" data-product="copy-event-draft">Открыть черновик</button>',
+      true,
+    );
+    $("#copy-event-people").focus();
+  }
+  async function copyEventDraft() {
+    const from = cardFrame();
+    if (!from || ui().drawer?.saving) return;
+    const copyPeople = $("#copy-event-people").checked,
+      copyFiles = $("#copy-event-files").checked;
+    ctx.closeModal();
+    if (!ui().drawer.id || ctx.dirty()) {
+      if (!(await ctx.saveTask($("#task-form"), { exit: true }))) return;
+    } else ctx.closeDrawer(true);
+    const source = item(from.id);
+    if (!source) return;
+    const available = (id) => !person(id)?.archived && !!person(id);
+    const inline = new Set(
+      window.WorkspaceMentions.images(source.description).map(
+        (image) => image.id,
+      ),
+    );
+    ctx.openTask(null, null, null, "event", {
+      originItemId: source.id,
+      returnTo: from,
+      prefill: {
+        title: source.title,
+        description: source.description,
+        timeZone: source.timeZone,
+        counterparties: copyPeople
+          ? source.counterparties.filter(available)
+          : [],
+        participantIds: copyPeople
+          ? source.participantIds.filter(available)
+          : [],
+        executors: copyPeople ? source.executors.filter(available) : [],
+        responsible:
+          copyPeople &&
+          available(source.responsible) &&
+          person(source.responsible)?.responsible
+            ? source.responsible
+            : "",
+        copyFromTask: {
+          attachments: copyFiles
+            ? source.attachments.map((file) => file.id)
+            : [],
+        },
+        attachments: source.attachments.filter(
+          (file) => copyFiles || inline.has(file.id),
+        ),
+      },
+    });
   }
   function refreshLookups() {
     if (!ui().drawer || !$("#task-form") || $("#task-form").inert) return;
@@ -799,6 +903,14 @@ window.createProductUI = function (ctx) {
       renderTags();
     }
     if (action === "open") void navigate(id);
+    if (action === "copy-event") chooseEventCopy();
+    if (action === "copy-event-draft") void copyEventDraft();
+    if (action === "remove-received-outcome") {
+      const field = button.closest("[data-received-outcome]");
+      ui().drawer.removedOutcomes.add(field.dataset.receivedOutcome);
+      field.remove();
+      $("#task-description").focus();
+    }
     if (action === "child") void addFromCard(button.dataset.kind);
     if (action === "contacts") ctx.manage("contacts");
     if (action === "new-contact")
@@ -928,6 +1040,8 @@ window.createProductUI = function (ctx) {
     refreshTree: tree.render,
     openCard,
     cardSaved,
+    cardFrame,
+    outcomeChanges,
     selectContact,
     renderChildren,
     refreshLookups,

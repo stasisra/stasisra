@@ -2,6 +2,7 @@ import type Database from "better-sqlite3";
 import { createHash, randomUUID } from "node:crypto";
 import { need, ID } from "./service";
 import { touch, WorkspaceError } from "../workspace/database";
+import { inlineImageIds } from "./media";
 export const MAX_FILE = 20 * 1024 * 1024;
 export function saveFile(
   db: Database.Database,
@@ -60,7 +61,12 @@ export function unlinkFile(
   fileId: string,
 ) {
   db.transaction(() => {
-    need(db, "ContentItem", ID.parse(itemId));
+    const item = need(db, "ContentItem", ID.parse(itemId));
+    if (inlineImageIds(item.description).has(fileId))
+      throw new WorkspaceError(
+        "Уберите изображение из описания и сохраните карточку",
+        409,
+      );
     db.prepare("DELETE FROM ItemFile WHERE itemId=? AND fileId=?").run(
       itemId,
       ID.parse(fileId),

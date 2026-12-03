@@ -86,19 +86,28 @@ window.createEventTools = function (ctx) {
       t.kind === "event"
         ? (t.linkedTaskIds || []).filter((id) => !published.includes(id))
         : [];
-    const received = t.eventOutcomes || [];
     return `${published.length ? `<div class="outcome-target-summary"><strong>Итог добавлен в задачи</strong>${links(published)}</div>` : ""}
-      ${linked.length ? `<div class="outcome-target-summary"><strong>Связанные задачи</strong>${links(linked)}</div>` : ""}
-      ${
-        received.length
-          ? `<section class="activity-section"><div class="activity-heading">Итоги мероприятий</div>${received
-              .map(
-                (o) =>
-                  `<article class="outcome-receipt"><div class="outcome-target-summary"><strong>${o.eventId ? open(o.eventId, o.eventTitle) : E(o.eventTitle)}</strong>${o.sourceId && o.sourceId !== o.eventId ? open(o.sourceId, o.sourceTitle) : ""}</div><div class="agenda-outcome">${M.html(o.text, E)}</div></article>`,
-              )
-              .join("")}</section>`
-          : ""
-      }`;
+      ${linked.length ? `<div class="outcome-target-summary"><strong>Связанные задачи</strong>${links(linked)}</div>` : ""}`;
+  }
+
+  function receivedFields(t) {
+    return (t.eventOutcomes || [])
+      .map((o) => {
+        const id = "received-outcome-" + o.id;
+        const date = o.eventDate
+          ? new Date(o.eventDate + "T12:00:00Z").toLocaleDateString("ru-RU", {
+              timeZone: "UTC",
+            })
+          : "";
+        return `<section class="field outcome-receipt" data-received-outcome="${E(o.id)}">
+        <div class="outcome-target-summary"><label for="${E(id)}">Итоги мероприятия</label>
+        ${o.eventId ? open(o.eventId, o.eventTitle) : E(o.eventTitle)}
+        ${date ? `<time datetime="${E(o.eventDate)}">${E(date)}</time>` : ""}
+        ${o.sourceId && o.sourceId !== o.eventId ? open(o.sourceId, o.sourceTitle) : ""}
+        <button type="button" class="textbtn danger" data-product="remove-received-outcome">Убрать итог</button></div>
+        <textarea id="${E(id)}" data-edit-outcome>${E(o.text)}</textarea></section>`;
+      })
+      .join("");
   }
 
   async function chooseOutcome() {
@@ -144,8 +153,9 @@ window.createEventTools = function (ctx) {
     };
     ctx.modal(
       "Добавить итог в задачи",
-      `<div class="field"><label for="outcome-mode">Куда добавить</label><select id="outcome-mode"><option value="existing">В существующие задачи</option><option value="new">В новую задачу</option></select></div>
+      `<div class="field"><label for="outcome-mode">Куда добавить</label><select id="outcome-mode"><option value="existing">В существующие задачи</option><option value="new">Создать задачу из итога</option></select></div>
        <div id="outcome-new" hidden><div class="field"><label for="outcome-title">Название новой задачи</label><input id="outcome-title" maxlength="1000"></div>
+       <div class="agenda-description">${M.html(source.outcome, E)}</div>
        <div class="field"><label for="outcome-project">Рабочая тема</label><select id="outcome-project">${ctx.options(
          ctx.model().projects.filter((p) => !p.archived),
          defaultProject,
@@ -153,7 +163,8 @@ window.createEventTools = function (ctx) {
        )}</select></div>
        <div class="outcome-target-summary"><strong id="outcome-path">В корень темы</strong><button type="button" class="textbtn" data-outcome="root">Выбрать корень темы</button></div></div>
        <div class="field"><label for="outcome-search">Поиск по всему дереву задач</label><input id="outcome-search" placeholder="Название, тема или путь"></div>
-       <div id="outcome-choices"></div><p id="outcome-count" role="status"></p><div id="outcome-error"></div>`,
+       <div id="outcome-choices"></div><p id="outcome-count" role="status"></p>
+       <label id="outcome-replace-option" class="meeting-option" hidden><input id="outcome-replace" type="checkbox">Заменить ранее добавленные копии итога</label><div id="outcome-error"></div>`,
       '<button class="btn" data-action="close-modal">Отмена</button><button type="button" class="btn primary" data-outcome="apply">Добавить итог</button>',
     );
     renderOutcomeChoices();
@@ -192,9 +203,21 @@ window.createEventTools = function (ctx) {
     node.innerHTML =
       list("Связанные задачи и ветки", related) + list("Другие задачи", rest) ||
       '<p class="muted">Подходящих задач нет.</p>';
+    updateOutcomeSelection();
+  }
+
+  function updateOutcomeSelection() {
+    const create = $("#outcome-mode").value === "new";
     $("#outcome-count").textContent = create
       ? ""
       : "Выбрано задач: " + outcome.checked.size;
+    const replace = $("#outcome-replace-option");
+    replace.hidden =
+      create ||
+      ![...outcome.checked].some((id) =>
+        outcome.source.outcomeTaskIds.includes(id),
+      );
+    if (replace.hidden) $("#outcome-replace").checked = false;
   }
 
   function selectOutcomeBranch(id) {
@@ -218,7 +241,10 @@ window.createEventTools = function (ctx) {
               parent: outcome.parent,
             },
           }
-        : { taskIds: [...outcome.checked] };
+        : {
+            taskIds: [...outcome.checked],
+            replaceExisting: $("#outcome-replace").checked,
+          };
     if (
       mode === "new" ? !destination.task.title : !destination.taskIds.length
     ) {
@@ -247,7 +273,7 @@ window.createEventTools = function (ctx) {
       ctx.toast(
         mode === "new"
           ? "Задача создана, итог добавлен"
-          : "Итог добавлен в выбранные задачи",
+          : "Итог есть в выбранных задачах",
       );
     } catch (error) {
       ctx.errorIn("#outcome-error", error);
@@ -309,8 +335,7 @@ window.createEventTools = function (ctx) {
     if (target.dataset.outcomeTask) {
       if (target.checked) outcome.checked.add(target.dataset.outcomeTask);
       else outcome.checked.delete(target.dataset.outcomeTask);
-      $("#outcome-count").textContent =
-        "Выбрано задач: " + outcome.checked.size;
+      updateOutcomeSelection();
     }
   });
   document.addEventListener("click", (event) => {
@@ -321,5 +346,13 @@ window.createEventTools = function (ctx) {
     if (button?.dataset.outcome === "apply") void applyOutcome(button);
   });
 
-  return { types, members, questions, relatedRecords, chooseOutcome, calendar };
+  return {
+    types,
+    members,
+    questions,
+    relatedRecords,
+    receivedFields,
+    chooseOutcome,
+    calendar,
+  };
 };

@@ -77,11 +77,15 @@ window.createCardTools = function (ctx) {
   }
   function syncEditor(editor) {
     const hidden = $('[data-rich-for="' + editor.id + '"]');
-    if (hidden) hidden.value = richValue(editor);
+    if (hidden) {
+      hidden.value = richValue(editor);
+      if (hidden.hasAttribute("data-edit-outcome")) hidden.dataset.edited = "1";
+    }
   }
   function setEditor(editor, raw) {
     if (editor?.hasAttribute("data-rich-editor")) {
-      editor.innerHTML = M.html(raw, E);
+      editor.innerHTML = M.html(raw, E, ctx.inlineImageUrl);
+      decorateImages(editor);
       syncEditor(editor);
     } else if (editor) {
       editor.value = raw;
@@ -92,6 +96,63 @@ window.createCardTools = function (ctx) {
     return editor?.hasAttribute("data-rich-editor")
       ? richValue(editor)
       : editor?.value || "";
+  }
+  function decorateImages(editor) {
+    if (editor.id !== "task-description") return;
+    for (const picture of editor.querySelectorAll("[data-inline-image]")) {
+      if (picture.querySelector("[data-inline-resize]")) continue;
+      picture.insertAdjacentHTML(
+        "beforeend",
+        `<button type="button" class="inline-image-remove" data-inline-remove aria-label="Убрать изображение из описания">×</button><button type="button" class="inline-image-resize" data-inline-resize role="slider" aria-label="Ширина изображения" aria-valuemin="10" aria-valuemax="100" aria-valuenow="${E(picture.dataset.imageWidth)}" title="Потяните, чтобы изменить размер"></button>`,
+      );
+    }
+  }
+  function imagePosition(editor) {
+    const selection = getSelection();
+    return selection.rangeCount &&
+      editor.contains(selection.anchorNode) &&
+      editor.contains(selection.focusNode)
+      ? selection.getRangeAt(0).cloneRange()
+      : editorRanges.get(editor);
+  }
+  function insertImages(editor, files, position = imagePosition(editor)) {
+    const images = ctx.stageInlineImages(files);
+    if (!images.length) return;
+    const range = position?.cloneRange() || new Range();
+    if (!editor.contains(range.endContainer)) range.selectNodeContents(editor);
+    range.collapse(false);
+    const end = range.endContainer;
+    const before = (
+      end.nodeType === Node.ELEMENT_NODE ? end : end.parentElement
+    )?.closest("[data-inline-image]");
+    if (before) range.setStartAfter(before);
+    const html = images
+      .map((img) =>
+        M.html(M.imageToken(img.id, 65, img.name), E, ctx.inlineImageUrl),
+      )
+      .join("");
+    const fragment = range.createContextualFragment(html);
+    const last = fragment.lastChild;
+    range.insertNode(fragment);
+    range.setStartAfter(last);
+    range.collapse(true);
+    editor.focus();
+    const selection = getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    editorRanges.set(editor, range.cloneRange());
+    decorateImages(editor);
+    syncEditor(editor);
+    closePicker();
+  }
+  function resizeImage(picture, width) {
+    const value = Math.max(10, Math.min(100, Math.round(width)));
+    picture.dataset.imageWidth = String(value);
+    picture.style.width = value + "%";
+    picture
+      .querySelector("[data-inline-resize]")
+      .setAttribute("aria-valuenow", value);
+    syncEditor(picture.closest("[data-rich-editor]"));
   }
   function attachEditors(container = document) {
     for (const textarea of [...container.querySelectorAll("textarea")]) {
@@ -111,6 +172,7 @@ window.createCardTools = function (ctx) {
         '<span>@ — выбрать связанную запись</span><button type="button" class="textbtn" data-card="expand-editor">Развернуть редактор</button>';
       field.insertBefore(toolbar, textarea);
       if (
+        textarea.hasAttribute("data-edit-outcome") ||
         ["task-description", "directory-description", "item-outcome"].includes(
           textarea.id,
         )
@@ -126,6 +188,11 @@ window.createCardTools = function (ctx) {
               .join("") +
             "</div>",
         );
+        if (textarea.id === "task-description")
+          toolbar.insertAdjacentHTML(
+            "beforeend",
+            '<button type="button" class="btn" data-card="insert-image">Вставить изображение</button><input id="inline-image-file" type="file" accept="image/png,image/jpeg,image/gif,image/webp,image/bmp,image/avif" multiple hidden>',
+          );
         const id = textarea.id,
           editor = document.createElement("div");
         editor.id = id;
@@ -139,11 +206,12 @@ window.createCardTools = function (ctx) {
           textarea.closest(".field").querySelector("label")?.textContent ||
             "Описание",
         );
-        editor.innerHTML = M.html(textarea.value, E);
+        editor.innerHTML = M.html(textarea.value, E, ctx.inlineImageUrl);
         textarea.id = id + "-source";
         textarea.dataset.richFor = id;
         textarea.hidden = true;
         textarea.before(editor);
+        decorateImages(editor);
       } else textarea.rows = 10;
     }
   }
@@ -530,6 +598,13 @@ window.createCardTools = function (ctx) {
     const editor = event.target.closest?.("[data-rich-editor]");
     if (!editor) return;
     event.preventDefault();
+    const files = [...event.clipboardData.files].filter((file) =>
+      file.type.startsWith("image/"),
+    );
+    if (editor.id === "task-description" && files.length) {
+      insertImages(editor, files);
+      return;
+    }
     const html = event.clipboardData.getData("text/html");
     if (html && window.DOMPurify) {
       const template = document.createElement("template");
@@ -593,6 +668,19 @@ window.createCardTools = function (ctx) {
   document.addEventListener(
     "keydown",
     (event) => {
+      if (
+        event.target.matches?.("[data-inline-resize]") &&
+        ["ArrowRight", "ArrowLeft", "ArrowUp", "ArrowDown"].includes(event.key)
+      ) {
+        event.preventDefault();
+        const picture = event.target.closest("[data-inline-image]");
+        resizeImage(
+          picture,
+          Number(picture.dataset.imageWidth) +
+            (["ArrowRight", "ArrowUp"].includes(event.key) ? 5 : -5),
+        );
+        return;
+      }
       if (picker && event.target === picker.editor) {
         if (["ArrowDown", "ArrowUp", "Enter", "Escape"].includes(event.key)) {
           event.preventDefault();
@@ -630,10 +718,43 @@ window.createCardTools = function (ctx) {
     true,
   );
   document.addEventListener("mousedown", (event) => {
-    if (event.target.closest("#mention-picker,[data-format-editor]"))
+    if (
+      event.target.closest(
+        '#mention-picker,[data-format-editor],[data-card="insert-image"]',
+      )
+    )
       event.preventDefault();
   });
+  document.addEventListener("pointerdown", (event) => {
+    const handle = event.target.closest("[data-inline-resize]");
+    if (!handle || event.button !== 0) return;
+    const picture = handle.closest("[data-inline-image]");
+    const editor = picture.closest("[data-rich-editor]");
+    const style = getComputedStyle(editor);
+    const width =
+      editor.clientWidth -
+      parseFloat(style.paddingLeft) -
+      parseFloat(style.paddingRight);
+    if (width <= 0) return;
+    event.preventDefault();
+    const start = event.clientX,
+      original = Number(picture.dataset.imageWidth);
+    handle.setPointerCapture(event.pointerId);
+    const move = (point) =>
+      resizeImage(picture, original + ((point.clientX - start) * 100) / width);
+    const stop = () => handle.removeEventListener("pointermove", move);
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("lostpointercapture", stop, { once: true });
+  });
   document.addEventListener("click", (event) => {
+    const removeImage = event.target.closest("[data-inline-remove]");
+    if (removeImage) {
+      const editor = removeImage.closest("[data-rich-editor]");
+      removeImage.closest("[data-inline-image]").remove();
+      syncEditor(editor);
+      editor.focus();
+      return;
+    }
     const format = event.target.closest("[data-format-editor]");
     if (format) {
       const editor = format
@@ -684,6 +805,11 @@ window.createCardTools = function (ctx) {
     const action = b.dataset.card,
       id = b.dataset.id;
     if (action === "expand-editor") expand(b.closest(".field"));
+    if (action === "insert-image") {
+      const input = $("#inline-image-file");
+      input.insertionRange = imagePosition($("#task-description"));
+      input.click();
+    }
     if (action === "profile-edit-cancel") {
       if (ctx.directoryContext()?.inlineContact) ctx.closeModal();
       else if (!restoreModal()) ctx.manage(ui().manager);
@@ -742,6 +868,11 @@ window.createCardTools = function (ctx) {
   });
   document.addEventListener("change", (event) => {
     const e = event.target;
+    if (e.id === "inline-image-file") {
+      insertImages($("#task-description"), [...e.files], e.insertionRange);
+      e.insertionRange = null;
+      e.value = "";
+    }
     if (["task-project", "people-all"].includes(e.id) || e.name === "topics")
       filterPeople();
     if (e.id === "contact-directory-topic") filterDirectory();

@@ -5,6 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { productAction, productSnapshot } from "../lib/product/service";
 import { saveFile, unlinkFile } from "../lib/product/files";
+import text from "../public/workspace/mentions.js";
 import type { SessionUser } from "../lib/session";
 const user: SessionUser = {
   id: "admin",
@@ -587,6 +588,127 @@ test("contact profiles retain fields across old-style updates, derive topics and
         .manualTopics,
       ["vnz"],
     );
+    assert.deepEqual(db.pragma("foreign_key_check"), []);
+  } finally {
+    db.close();
+  }
+});
+
+test("received outcomes are editable per task and repeated transfers protect local edits", () => {
+  const db = fixture();
+  try {
+    create(db, "work", { description: "Исходное описание" });
+    create(db, "another");
+    create(db, "event", {
+      kind: "event",
+      start: "2026-12-03",
+      outcome: "Исходный итог",
+    });
+    const get = (id: string) =>
+      productSnapshot(db, user).tasks.find((t) => t.id === id)!;
+    const publish = (replaceExisting = false) =>
+      act(db, "addOutcomeToTasks", {
+        mode: "existing",
+        taskIds: ["work"],
+        sourceId: "event",
+        revision: get("event").revision,
+        replaceExisting,
+      });
+    const before = get("work");
+    publish();
+    const item = get("work");
+    const result = item.eventOutcomes[0];
+    assert.equal(result.eventDate, "2026-12-03");
+    assert.throws(() => act(db, "saveTask", before), /другом окне/);
+    const another = get("another");
+    assert.throws(
+      () =>
+        act(db, "saveTask", {
+          ...another,
+          outcomeChanges: [{ id: result.id, text: "Другая запись" }],
+        }),
+      /другом окне/,
+    );
+    assert.equal(get("another").revision, another.revision);
+    act(db, "saveTask", {
+      ...item,
+      outcomeChanges: [{ id: result.id, text: "Уточнение задачи" }],
+    });
+    publish();
+    assert.equal(get("work").eventOutcomes[0].text, "Уточнение задачи");
+    assert.equal(get("work").description, "Исходное описание");
+    assert.equal(get("event").outcome, "Исходный итог");
+    publish(true);
+    assert.equal(get("work").eventOutcomes[0].id, result.id);
+    assert.equal(get("work").eventOutcomes[0].text, "Исходный итог");
+    act(db, "saveTask", {
+      ...get("work"),
+      outcomeChanges: [{ id: result.id, text: null }],
+    });
+    assert.deepEqual(get("work").eventOutcomes, []);
+    assert.deepEqual(get("event").outcomeTaskIds, []);
+    assert.equal(get("event").outcome, "Исходный итог");
+  } finally {
+    db.close();
+  }
+});
+
+test("copied events link to their source and share inline images with selected files", () => {
+  const db = fixture();
+  try {
+    create(db, "source");
+    create(db, "other");
+    const image = "screenshot",
+      document = "material";
+    saveFile(db, "source", {
+      id: image,
+      name: "Снимок.png",
+      type: "image/png",
+      data: Buffer.from("image"),
+    });
+    saveFile(db, "source", {
+      id: document,
+      name: "Материал.txt",
+      type: "text/plain",
+      data: Buffer.from("material"),
+    });
+    const get = (id: string) =>
+      productSnapshot(db, user).tasks.find((t) => t.id === id)!;
+    const description =
+      "Начало " + text.imageToken(image, 45, "Снимок.png") + " конец";
+    act(db, "saveTask", { ...get("source"), description });
+    assert.throws(
+      () => act(db, "saveTask", { ...get("other"), description }),
+      /недоступен/,
+    );
+    assert.throws(() => unlinkFile(db, "source", image), /из описания/);
+    for (const [id, attachments] of [
+      ["with-files", [document]],
+      ["with-image", []],
+    ] as const) {
+      create(db, id, {
+        kind: "event",
+        originItemId: "source",
+        description,
+        copyFromTask: { attachments },
+      });
+      assert.deepEqual(get(id).linkedTaskIds, ["source"]);
+      assert.deepEqual(
+        new Set(get(id).attachments.map((f) => f.id)),
+        new Set([image, ...attachments]),
+      );
+      assert.equal(get(id).description, description);
+    }
+    assert.deepEqual(get("source").relatedEvents, ["with-files", "with-image"]);
+    assert.equal(
+      productSnapshot(db, user).tasks.filter((t) => t.kind === "reference")
+        .length,
+      0,
+    );
+    act(db, "saveTask", { ...get("source"), description: "Начало и конец" });
+    unlinkFile(db, "source", image);
+    assert(!get("source").attachments.some((f) => f.id === image));
+    assert(get("with-image").attachments.some((f) => f.id === image));
     assert.deepEqual(db.pragma("foreign_key_check"), []);
   } finally {
     db.close();

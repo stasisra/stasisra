@@ -3093,6 +3093,11 @@ main {
   max-height: 110mm;
   object-fit: contain;
 }
+.inline-print-image img {
+  width: 100%;
+  height: auto;
+  object-position: left top;
+}
 .print-image figcaption {
   font-size: 9px;
   color: #647895;
@@ -3383,6 +3388,61 @@ main {
   margin: 8px 0;
   border: 1px solid var(--line);
   border-radius: 8px;
+}
+.outcome-receipt .rich-description {
+  min-height: 88px;
+}
+.outcome-receipt.editor-full .rich-description {
+  min-height: 0;
+}
+.outcome-receipt time {
+  color: #64768f;
+  font-size: 13px;
+}
+.inline-image {
+  position: relative;
+  display: block;
+  max-width: 100%;
+  margin: 4px 0;
+}
+.inline-image img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.inline-image-remove,
+.inline-image-resize {
+  position: absolute;
+  right: 0;
+  width: 24px;
+  height: 24px;
+  border: 1px solid #6c7c92;
+  border-radius: 4px;
+  background: #fff;
+  color: #31476e;
+}
+.inline-image-remove {
+  top: 0;
+  font-size: 18px;
+  cursor: pointer;
+}
+.inline-image-resize {
+  bottom: 0;
+  cursor: nwse-resize;
+  touch-action: none;
+}
+.inline-image-resize::after {
+  content: "";
+  display: block;
+  width: 10px;
+  height: 10px;
+  margin: auto;
+  background: repeating-linear-gradient(
+    135deg,
+    transparent 0 2px,
+    currentColor 2px 3px
+  );
+  clip-path: polygon(100% 0, 100% 100%, 0 100%);
 }
 #outcome-choices {
   max-height: 290px;

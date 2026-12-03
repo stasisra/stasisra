@@ -27,8 +27,32 @@
       "",
     );
   const formatToken = /\uE000(\/?[biu]|!)\uE001/g;
+  const imagePattern =
+    /\uE000image:([a-zA-Z0-9_-]{1,100}):(\d{1,3}):([^\uE000\uE001\r\n]{0,4000})\uE001/g;
   const tag = { b: "strong", i: "em", u: "u" };
   const control = (code) => "\uE000" + code + "\uE001";
+  const imageWidth = (width) =>
+    Math.min(100, Math.max(10, Math.round(Number(width) || 100)));
+  const imageData = (match) => ({
+    id: match[1],
+    width: imageWidth(match[2]),
+    name: decode(match[3]),
+  });
+  const images = (raw) =>
+    Array.from(String(raw || "").matchAll(imagePattern), imageData);
+  const withoutImages = (raw, ids) =>
+    String(raw || "").replace(imagePattern, (token, id) =>
+      !ids || ids.has(id) ? "" : token,
+    );
+  function imageToken(id, width, name) {
+    if (!/^[a-zA-Z0-9_-]{1,100}$/.test(id))
+      throw Error("Invalid image reference");
+    return control(
+      "image:" + id + ":" + imageWidth(width) + ":" + encodeURIComponent(name),
+    );
+  }
+  const imageUrl = (id) =>
+    "/api/next/files/" + encodeURIComponent(id) + "?inline=1";
   function runs(raw) {
     const result = [],
       active = [];
@@ -49,14 +73,46 @@
     add(raw.slice(start));
     return result;
   }
-  function printRuns(raw) {
+  function printParts(raw) {
     const text = String(raw || "")
       .replace(/^:::contact [a-zA-Z0-9_-]+\n/gm, "")
       .replace(/^:::$/gm, "");
-    return runs(text).map((run) => ({
-      ...run,
-      text: run.text.replace(pattern, (_, label) => "@" + decode(label)),
-    }));
+    const parts = [];
+    let textRuns = [];
+    const flush = () => {
+      if (textRuns.length) parts.push({ runs: textRuns });
+      textRuns = [];
+    };
+    for (const run of runs(text)) {
+      let offset = 0;
+      const add = (value) => {
+        if (value)
+          textRuns.push({
+            marks: run.marks,
+            text: value.replace(pattern, (_, label) => "@" + decode(label)),
+          });
+      };
+      for (const match of run.text.matchAll(imagePattern)) {
+        add(run.text.slice(offset, match.index));
+        flush();
+        parts.push({ image: imageData(match) });
+        offset = match.index + match[0].length;
+      }
+      add(run.text.slice(offset));
+    }
+    flush();
+    return parts;
+  }
+  function printRuns(raw) {
+    return printParts(raw).flatMap(
+      (part) =>
+        part.runs || [
+          {
+            text: "[Изображение: " + part.image.name + "]",
+            marks: [],
+          },
+        ],
+    );
   }
   const plain = (s) =>
     printRuns(s)
@@ -95,24 +151,35 @@
     }
     return result + E(String(raw || "").slice(last)).replace(/\n/g, "<br>");
   }
-  const tokensHtml = (raw, E) =>
-    renderRuns(runs(raw), (s) => mentionHtml(s, E));
-  function html(raw, E) {
+  function tokensHtml(raw, E, resolveImage) {
+    return renderRuns(runs(raw), (text) => {
+      let result = "",
+        offset = 0;
+      for (const match of text.matchAll(imagePattern)) {
+        result += mentionHtml(text.slice(offset, match.index), E);
+        const { id, width, name } = imageData(match);
+        result += `<span class="inline-image" contenteditable="false" data-inline-image="${E(id)}" data-image-width="${width}" data-image-name="${E(name)}" style="width:${width}%"><img src="${E(resolveImage(id))}" alt="${E(name)}"></span>`;
+        offset = match.index + match[0].length;
+      }
+      return result + mentionHtml(text.slice(offset), E);
+    });
+  }
+  function html(raw, E, resolveImage = imageUrl) {
     raw = String(raw || "");
     let result = "",
       last = 0;
     const blocks = /:::contact ([a-zA-Z0-9_-]+)\n([\s\S]*?)\n:::/g;
     for (const m of raw.matchAll(blocks)) {
-      result += tokensHtml(raw.slice(last, m.index), E);
+      result += tokensHtml(raw.slice(last, m.index), E, resolveImage);
       result +=
         '<div class="contact-data-block" data-contact-block="' +
         m[1] +
         '">' +
-        tokensHtml(m[2], E) +
+        tokensHtml(m[2], E, resolveImage) +
         "</div>";
       last = m.index + m[0].length;
     }
-    return result + tokensHtml(raw.slice(last), E);
+    return result + tokensHtml(raw.slice(last), E, resolveImage);
   }
   function serialize(editor) {
     const blockTags = ["DIV", "P", "LI"];
@@ -143,6 +210,12 @@
       if (node.nodeType === 3)
         return node.textContent.replace(/\uE000/g, control("!"));
       if (node.nodeType !== 1) return "";
+      if (node.dataset?.inlineImage)
+        return imageToken(
+          node.dataset.inlineImage,
+          node.dataset.imageWidth,
+          node.dataset.imageName,
+        );
       if (node.dataset?.mentionId)
         return token(
           node.dataset.mentionKind,
@@ -193,6 +266,11 @@
     html,
     serialize,
     withoutContacts,
+    imageToken,
+    imageUrl,
+    images,
+    withoutImages,
+    printParts,
     printRuns,
     renderRuns,
   };
